@@ -1,0 +1,11 @@
+services:
+  voice-to-text:
+    build: .
+    container_name: voice_to_text_ai
+    ports:
+      - "8000:8000"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    volumes:
+      - ./output:/app/output
+    restart: unless-stopped

@@ -1,0 +1,12 @@
+.git
+.gitignore
+.env
+venv/
+__pycache__/
+*.pyc
+temp/
+output/
+sample_banglish.mp3
+sample_banglish.mp4
+.vscode/
+.idea/
