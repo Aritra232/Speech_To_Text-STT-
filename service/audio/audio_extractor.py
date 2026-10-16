@@ -17,8 +17,20 @@ class AudioExtractor:
 
     def __init__(self, temp_dir: Optional[Path] = None):
         self.temp_dir = temp_dir or TEMP_DIR
-        self.temp_dir.mkdir(parents=True, exist_ok=True)
-        self.ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        try:
+            self.temp_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+
+        try:
+            self.ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+            if os.path.exists(self.ffmpeg_exe) and hasattr(os, "chmod"):
+                try:
+                    os.chmod(self.ffmpeg_exe, 0o755)
+                except Exception:
+                    pass
+        except Exception:
+            self.ffmpeg_exe = "ffmpeg"
 
     def is_supported(self, file_path: Path) -> bool:
         """Check if file format is supported."""

@@ -16,9 +16,22 @@ ALL_SUPPORTED_EXTENSIONS = SUPPORTED_AUDIO_EXTENSIONS | SUPPORTED_VIDEO_EXTENSIO
 # Max chunk size for Whisper API (OpenAI limit is 25MB, we use 24MB for safety margin)
 MAX_FILE_SIZE_BYTES = 24 * 1024 * 1024  # 24 MB
 
-# Output directories
-TEMP_DIR = BASE_DIR / "temp"
-OUTPUT_DIR = BASE_DIR / "output"
+# Output directories (On Vercel/AWS Lambda, only /tmp is writable)
+IS_SERVERLESS = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
 
-TEMP_DIR.mkdir(parents=True, exist_ok=True)
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+if IS_SERVERLESS:
+    TEMP_DIR = Path("/tmp/temp")
+    OUTPUT_DIR = Path("/tmp/output")
+else:
+    TEMP_DIR = BASE_DIR / "temp"
+    OUTPUT_DIR = BASE_DIR / "output"
+
+try:
+    TEMP_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+except Exception:
+    import tempfile
+    TEMP_DIR = Path(tempfile.gettempdir()) / "voice_temp"
+    OUTPUT_DIR = Path(tempfile.gettempdir()) / "voice_output"
+    TEMP_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
