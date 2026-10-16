@@ -12,16 +12,12 @@ if sys.platform == "win32":
         pass
 
 import uvicorn
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 import aiofiles
 
-# Add project root to sys.path
-BASE_DIR = Path(__file__).resolve().parent
-if str(BASE_DIR) not in sys.path:
-    sys.path.insert(0, str(BASE_DIR))
-
+from web.index_template import HTML_CONTENT
 from service.pipeline import VoiceToTextPipeline
 from service.config import TEMP_DIR, OUTPUT_DIR, ALL_SUPPORTED_EXTENSIONS
 
@@ -43,20 +39,39 @@ fastapi_app.add_middleware(
     allow_headers=["*"],
 )
 
+# Middleware to normalize Vercel serverless rewrite paths
+@fastapi_app.middleware("http")
+async def vercel_url_normalize_middleware(request: Request, call_next):
+    path = request.scope.get("path", "")
+    for prefix in ["/api/index.py", "/api/index"]:
+        if path.startswith(prefix):
+            remainder = path[len(prefix):]
+            request.scope["path"] = remainder if remainder else "/"
+            break
+    response = await call_next(request)
+    return response
+
+# Custom 404 handler: serve the main web UI for browser visits
+@fastapi_app.exception_handler(404)
+async def custom_404_handler(request: Request, exc):
+    if "text/html" in request.headers.get("accept", "") or not request.url.path.startswith("/api/"):
+        return HTMLResponse(content=HTML_CONTENT)
+    return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
 # Initialize pipeline instance
 pipeline = VoiceToTextPipeline()
 
 @fastapi_app.get("/", response_class=HTMLResponse)
+@fastapi_app.get("/api", response_class=HTMLResponse)
+@fastapi_app.get("/api/", response_class=HTMLResponse)
+@fastapi_app.get("/api/index", response_class=HTMLResponse)
+@fastapi_app.get("/api/index.py", response_class=HTMLResponse)
 async def serve_index():
     """Serves the modern web interface."""
-    html_file = BASE_DIR / "web" / "index.html"
-    if not html_file.exists():
-        raise HTTPException(status_code=404, detail="Web interface index.html not found.")
-    async with aiofiles.open(html_file, mode="r", encoding="utf-8") as f:
-        content = await f.read()
-    return HTMLResponse(content=content)
+    return HTMLResponse(content=HTML_CONTENT)
 
 @fastapi_app.post("/api/transcribe")
+@fastapi_app.post("/transcribe")
 async def transcribe_media_api(
     file: UploadFile = File(...),
     language_mode: str = Form("auto"),
@@ -105,6 +120,7 @@ async def transcribe_media_api(
                 pass
 
 @fastapi_app.get("/api/download/{filename}")
+@fastapi_app.get("/download/{filename}")
 async def download_output_file(filename: str):
     """Download a generated transcript or subtitle file."""
     file_path = OUTPUT_DIR / filename
