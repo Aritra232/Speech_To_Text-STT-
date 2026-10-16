@@ -77,23 +77,38 @@ class AudioExtractor:
 
         cmd.append(str(output_path))
 
-        logger.info(f"Extracting and compressing audio from {input_path.name}...")
-        result = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True
-        )
+        # Check if file is already an audio file supported directly by Whisper
+        is_audio = input_path.suffix.lower() in ALL_SUPPORTED_EXTENSIONS and input_path.suffix.lower() not in {".mp4", ".mkv", ".mov", ".avi", ".flv", ".wmv"}
+        file_size = input_path.stat().st_size
 
-        if result.returncode != 0:
-            logger.error(f"FFmpeg error: {result.stderr}")
-            raise RuntimeError(f"Audio extraction failed: {result.stderr.splitlines()[-1] if result.stderr else 'Unknown error'}")
+        try:
+            logger.info(f"Extracting and compressing audio from {input_path.name}...")
+            result = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True
+            )
 
-        if not output_path.exists() or output_path.stat().st_size == 0:
-            raise RuntimeError("Audio extraction produced an empty or missing file.")
+            if result.returncode != 0:
+                logger.warning(f"FFmpeg error: {result.stderr}")
+                if is_audio and file_size <= MAX_FILE_SIZE_BYTES:
+                    logger.info("Using original audio file directly as fallback.")
+                    return input_path
+                raise RuntimeError(f"Audio extraction failed: {result.stderr.splitlines()[-1] if result.stderr else 'Unknown error'}")
 
-        logger.info(f"Audio extracted successfully: {output_path.name} ({output_path.stat().st_size / (1024*1024):.2f} MB)")
-        return output_path
+            if not output_path.exists() or output_path.stat().st_size == 0:
+                if is_audio and file_size <= MAX_FILE_SIZE_BYTES:
+                    return input_path
+                raise RuntimeError("Audio extraction produced an empty or missing file.")
+
+            logger.info(f"Audio extracted successfully: {output_path.name} ({output_path.stat().st_size / (1024*1024):.2f} MB)")
+            return output_path
+        except Exception as e:
+            if is_audio and file_size <= MAX_FILE_SIZE_BYTES:
+                logger.warning(f"FFmpeg execution failed ({e}), using direct audio file.")
+                return input_path
+            raise
 
     def get_duration(self, file_path: Path) -> float:
         """

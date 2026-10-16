@@ -43,11 +43,19 @@ fastapi_app.add_middleware(
 @fastapi_app.middleware("http")
 async def vercel_url_normalize_middleware(request: Request, call_next):
     path = request.scope.get("path", "")
-    for prefix in ["/api/index.py", "/api/index"]:
-        if path.startswith(prefix):
-            remainder = path[len(prefix):]
-            request.scope["path"] = remainder if remainder else "/"
-            break
+    method = request.method
+
+    if method == "POST":
+        # If Vercel rewrote POST request to /api/index.py, map to /api/transcribe
+        if path in ["/api/index.py", "/api/index", "/api/index/", "/", "/api", "/api/"]:
+            request.scope["path"] = "/api/transcribe"
+    else:
+        for prefix in ["/api/index.py", "/api/index"]:
+            if path == prefix or path.startswith(prefix + "/"):
+                remainder = path[len(prefix):]
+                request.scope["path"] = remainder if remainder else "/"
+                break
+
     response = await call_next(request)
     return response
 
@@ -70,8 +78,15 @@ async def serve_index():
     """Serves the modern web interface."""
     return HTMLResponse(content=HTML_CONTENT)
 
-@fastapi_app.post("/api/transcribe")
-@fastapi_app.post("/transcribe")
+@fastapi_app.post("/", response_class=JSONResponse)
+@fastapi_app.post("/api", response_class=JSONResponse)
+@fastapi_app.post("/api/", response_class=JSONResponse)
+@fastapi_app.post("/api/index", response_class=JSONResponse)
+@fastapi_app.post("/api/index.py", response_class=JSONResponse)
+@fastapi_app.post("/api/transcribe", response_class=JSONResponse)
+@fastapi_app.post("/api/transcribe/", response_class=JSONResponse)
+@fastapi_app.post("/transcribe", response_class=JSONResponse)
+@fastapi_app.post("/transcribe/", response_class=JSONResponse)
 async def transcribe_media_api(
     file: UploadFile = File(...),
     language_mode: str = Form("auto"),
