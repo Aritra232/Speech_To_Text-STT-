@@ -751,8 +751,8 @@
       }
 
       const duration = audioBuffer.duration;
-      const targetSampleRate = 16000; // Optimal sample rate for Whisper AI
-      updateStatus(`Resampling audio (${Math.round(duration)}s) to 16kHz mono...`);
+      const targetSampleRate = 32000; // 32kHz preserves full voice clarity & phonetic detail without muffled artifacts
+      updateStatus(`Resampling audio (${Math.round(duration)}s) to 32kHz mono...`);
 
       const OfflineCtxClass = window.OfflineAudioContext || window.webkitOfflineAudioContext;
       const offlineCtx = new OfflineCtxClass(
@@ -780,7 +780,7 @@
         int16Samples[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
       }
 
-      function encodeChunkToMp3(samplesChunk, kbps = 48) {
+      function encodeChunkToMp3(samplesChunk, kbps = 64) {
         const encoder = new lamejs.Mp3Encoder(1, targetSampleRate, kbps);
         const mp3Data = [];
         const blockSize = 1152;

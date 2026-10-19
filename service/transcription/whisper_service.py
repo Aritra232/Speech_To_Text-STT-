@@ -67,7 +67,6 @@ class WhisperTranscriber:
             kwargs = {
                 "model": "whisper-1",
                 "file": audio_file,
-                "temperature": 0.0,  # Greedy decoding drastically reduces hallucinations & repetition
                 "response_format": response_format,
             }
             if prompt:

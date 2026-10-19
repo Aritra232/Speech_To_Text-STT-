@@ -40,13 +40,13 @@ class AudioExtractor:
         self,
         input_file: Path,
         output_format: str = "mp3",
-        sample_rate: int = 16000,
+        sample_rate: int = 32000,
         bitrate: str = "64k",
         mono: bool = True
     ) -> Path:
         """
-        Extracts audio from video or audio file and converts to optimized MP3.
-        16kHz mono 64k MP3 is optimal for Whisper: fast uploads, minimal size, maximum speech clarity.
+        Extracts audio from video or media file and converts to clean 32kHz mono MP3.
+        Mono conversion is critical for Whisper to prevent stereo phase cancellation.
         """
         input_path = Path(input_file).resolve()
         if not input_path.exists():

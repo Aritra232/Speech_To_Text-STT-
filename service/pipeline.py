@@ -53,7 +53,7 @@ class VoiceToTextPipeline:
         temp_files_to_clean = []
 
         try:
-            # 1. Extract audio & compress to optimized MP3
+            # 1. Extract audio & convert to clean 32kHz mono MP3 (prevents stereo phase cancellation)
             extracted_audio = self.audio_extractor.extract_audio(input_path)
             temp_files_to_clean.append(extracted_audio)
 
