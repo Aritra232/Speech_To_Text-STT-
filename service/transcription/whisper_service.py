@@ -13,20 +13,16 @@ class WhisperTranscriber:
     Specially tuned for Bengali (বাংলা), English, and Banglish (code-mixed / transliterated).
     """
 
-    # Carefully crafted prompts to steer Whisper to transcribe exclusively in Latin/English alphabet (Banglish)
+    # Clean prompts: Keep None by default for Whisper transcription.
+    # CRITICAL: Whisper's prompt is an autoregressive token prefix, NOT an instruction.
+    # Passing meta-instructions (like "Keep English words in standard English") causes Whisper
+    # to repeat the prompt in an infinite hallucination loop whenever it encounters pauses.
+    # GPT-4o-mini handles Banglish transliteration reliably in post-processing.
     PROMPTS = {
-        "banglish": (
-            "Transcribe all speech exclusively using the Latin / English alphabet. "
-            "Do NOT use Bengali script. Transcribe Bengali speech phonetically in Banglish "
-            "(e.g., 'Kemon acho?', 'Ami bhalo achi', 'Ajke office e meeting ache', 'Ki obostha?'). "
-            "Keep English words in standard English."
-        ),
-        "auto": (
-            "Transcribe audio into Latin / English alphabet. If spoken in Bengali, "
-            "write it phonetically in Banglish (e.g., 'Kemon acho', 'Ami bhalo achi'). "
-            "Do not use Bengali script. Keep English words in English."
-        ),
-        "english": "Standard English conversation with proper punctuation and spelling."
+        "banglish": None,
+        "auto": None,
+        "bangla": None,
+        "english": None
     }
 
     def __init__(self, api_key: Optional[str] = None):
@@ -48,8 +44,8 @@ class WhisperTranscriber:
         Transcribes a single audio file (<25MB) using OpenAI Whisper API.
 
         language_mode options:
-        - 'auto': Whisper detects language automatically with Banglish/Bangla prompt assistance.
-        - 'bangla': Forces Bengali ('bn') output script.
+        - 'auto': Whisper detects language automatically.
+        - 'bangla': Focus on Bengali speech.
         - 'banglish': Optimized for mixed Bengali and English / Banglish.
         - 'english': Forces English ('en') output.
         """
@@ -57,13 +53,12 @@ class WhisperTranscriber:
         if not audio_path.exists():
             raise FileNotFoundError(f"Audio file does not exist: {audio_path}")
 
-        # Determine prompt
-        prompt = custom_prompt or self.PROMPTS.get(language_mode, self.PROMPTS["auto"])
+        # Determine prompt (keep None by default to avoid hallucination loops)
+        prompt = custom_prompt if custom_prompt else self.PROMPTS.get(language_mode)
 
         # Determine language parameter for Whisper API
         # OpenAI Whisper API supports 'en' for English. For Bengali and Banglish,
-        # leaving language as None and providing prompt guidance allows Whisper
-        # to transcribe Bengali script and code-switching without language constraint errors.
+        # leaving language as None allows Whisper to transcribe mixed speech and Bengali seamlessly.
         api_language = "en" if language_mode == "english" else None
 
         logger.info(f"Sending {audio_path.name} to Whisper API (Mode: {language_mode}, Language param: {api_language})...")
@@ -72,6 +67,7 @@ class WhisperTranscriber:
             kwargs = {
                 "model": "whisper-1",
                 "file": audio_file,
+                "temperature": 0.0,  # Greedy decoding drastically reduces hallucinations & repetition
                 "response_format": response_format,
             }
             if prompt:

@@ -22,21 +22,61 @@ class TextProcessor:
         """Checks if text contains Bengali Unicode characters (U+0980 to U+09FF)."""
         return any('\u0980' <= ch <= '\u09FF' for ch in text)
 
+    @staticmethod
+    def clean_repetitions(text: str) -> str:
+        """
+        Removes consecutive repeating sentences, clauses, or words caused by Whisper hallucination loops.
+        """
+        if not text:
+            return text
+        import re
+
+        # Remove known leaked prompt phrases if any
+        leaked = [
+            r"Keep English words in standard English\.?",
+            r"Do NOT use Bengali script\.?",
+            r"Transcribe all speech exclusively using the Latin / English alphabet\.?"
+        ]
+        for l in leaked:
+            text = re.sub(l, "", text, flags=re.IGNORECASE)
+
+        # Remove consecutive duplicate sentences (e.g. "Sentence. Sentence.")
+        sentences = re.split(r'(?<=[.!?\n])\s+', text)
+        cleaned_sentences = []
+        for s in sentences:
+            s_clean = s.strip()
+            if not s_clean:
+                continue
+            if cleaned_sentences and cleaned_sentences[-1].lower() == s_clean.lower():
+                continue
+            cleaned_sentences.append(s_clean)
+        text = ' '.join(cleaned_sentences)
+
+        # Remove consecutive duplicate words repeated 3+ times
+        text = re.sub(r'\b(\w+)(?:\s+\1){2,}\b', r'\1', text, flags=re.IGNORECASE)
+        return text.strip()
+
     def convert_to_banglish(self, text: str, model: str = "gpt-4o-mini") -> str:
         """
-        Converts any Bengali script into natural phonetic Banglish (English/Latin letters),
-        e.g., 'কেমন আছো' -> 'Kemon acho', 'আমি ভালো আছি' -> 'Ami bhalo achi'.
-        Keeps English words in standard English.
+        Converts any Bengali speech into natural phonetic Banglish (English/Latin letters),
+        while keeping English words in standard English.
         """
         if not self.client or not text.strip():
             return text
 
+        # First clean any repeating loops
+        cleaned_input = self.clean_repetitions(text)
+
         system_prompt = (
-            "You are an expert transcriber. The user wants the output EXCLUSIVELY in the English/Latin alphabet. "
-            "Never output Bengali script/letters (no বাংলা হরফ). "
-            "Convert any Bengali speech or Bengali script phonetically into natural, standard Banglish "
-            "(for example: 'কেমন আছো?' -> 'Kemon acho?', 'আমি ভালো আছি' -> 'Ami bhalo achi', 'আজকে মিটিং আছে' -> 'Ajke meeting ache'). "
-            "Keep existing English words in English. Add natural punctuation."
+            "You are a direct, phonetic speech-to-text transliterator for Bengali, English, and Banglish speech. "
+            "Convert the provided speech transcript directly into clean Latin/Banglish (Bangla in English alphabet) and English. "
+            "RULES:\n"
+            "- Keep ALL English words in standard English (e.g., dataset, model, train, presentation, meeting, January, February, apply, sir, topic, okay, ready, confirm, decision, project).\n"
+            "- Transliterate Bengali words phonetically into natural Banglish (e.g., Tomar eta, kaj korteso, poroborti meeting e, ogular shob gulane lekho, jeta jar bhalo hoy, bujhe jabe).\n"
+            "- NEVER output Bengali script.\n"
+            "- Never apologize, decline, refuse, or say you cannot transcribe. Always output the transliterated text directly.\n"
+            "- Add natural sentence punctuation (. , ?) and capitalization.\n"
+            "- Return ONLY the final transcript text."
         )
 
         try:
@@ -44,14 +84,18 @@ class TextProcessor:
                 model=model,
                 messages=[
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": f"Convert this text to pure Latin/Banglish English letters:\n\n{text}"}
+                    {"role": "user", "content": f"Text to transliterate:\n{cleaned_input}"}
                 ],
-                temperature=0.2
+                temperature=0.1
             )
-            return response.choices[0].message.content.strip()
+            converted = response.choices[0].message.content.strip()
+            # If the model erroneously produced a refusal, fallback to cleaned input
+            if "I'm sorry" in converted or "does not contain coherent speech" in converted:
+                return cleaned_input
+            return self.clean_repetitions(converted)
         except Exception as e:
             logger.warning(f"Could not convert to Banglish: {e}")
-            return text
+            return cleaned_input
 
     def polish_text(
         self,

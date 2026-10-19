@@ -72,16 +72,18 @@ class VoiceToTextPipeline:
             duration = transcription_result.get("duration", 0.0)
             segments = transcription_result.get("segments", [])
 
-            # 4. Enforce Latin/Banglish output (no Bengali script)
+            # 4. Clean repetitions & enforce Latin/Banglish output (no Bengali script)
+            raw_text = self.text_processor.clean_repetitions(raw_text)
             final_text = raw_text
-            if self.text_processor.has_bengali_script(final_text):
-                logger.info("Bengali script detected in raw output. Converting to Latin Banglish (English letters)...")
-                final_text = self.text_processor.convert_to_banglish(final_text)
 
-            # Optional additional polish
-            if polish_style and final_text:
+            if language_mode in ["banglish", "auto"] or self.text_processor.has_bengali_script(final_text):
+                logger.info("Converting transcript to natural Latin Banglish (English letters)...")
+                final_text = self.text_processor.convert_to_banglish(final_text)
+            elif polish_style and final_text:
                 logger.info(f"Polishing text with style: {polish_style}...")
                 final_text = self.text_processor.polish_text(final_text, style=polish_style)
+
+            final_text = self.text_processor.clean_repetitions(final_text)
 
             # 5. Statistics
             word_count = len(final_text.split()) if final_text else 0
