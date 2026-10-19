@@ -7,6 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
   
   <style>
     :root {
@@ -681,10 +682,15 @@
     function handleFileSelection(file) {
       currentFile = file;
       fileName.textContent = file.name;
-      fileSize.textContent = formatBytes(file.size);
       
-      const isVideo = file.type.startsWith('video') || /\.(mp4|mkv|mov|avi|webm)$/i.test(file.name);
+      const isVideo = file.type.startsWith('video') || /\.(mp4|mkv|mov|avi|webm|flv|wmv)$/i.test(file.name);
       fileIcon.textContent = isVideo ? '🎬' : '🎵';
+      
+      let sizeInfo = formatBytes(file.size);
+      if (file.size > 4.2 * 1024 * 1024 || isVideo) {
+        sizeInfo += ' • ⚡ Auto-extracting audio for Vercel';
+      }
+      fileSize.textContent = sizeInfo;
 
       dropZone.style.display = 'none';
       filePreview.style.display = 'flex';
@@ -706,6 +712,144 @@
       setTimeout(() => toast.classList.remove('show'), 2500);
     }
 
+    // Client-side FFmpeg WASM audio extractor to bypass Vercel 4.5MB payload limit
+    let ffmpegInstance = null;
+
+    async function ensureFFmpegLoaded() {
+      if (window.FFmpeg && window.FFmpeg.createFFmpeg) {
+        return;
+      }
+      return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js';
+        script.onload = () => resolve();
+        script.onerror = () => {
+          const fallback = document.createElement('script');
+          fallback.src = 'https://unpkg.com/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js';
+          fallback.onload = () => resolve();
+          fallback.onerror = () => reject(new Error('Failed to load audio processing engine from CDN.'));
+          document.head.appendChild(fallback);
+        };
+        document.head.appendChild(script);
+      });
+    }
+
+    async function getFFmpeg(onProgress) {
+      if (ffmpegInstance && ffmpegInstance.isLoaded()) {
+        return ffmpegInstance;
+      }
+      await ensureFFmpegLoaded();
+      if (!window.FFmpeg || !window.FFmpeg.createFFmpeg) {
+        throw new Error('Audio processor could not be initialized.');
+      }
+      ffmpegInstance = window.FFmpeg.createFFmpeg({
+        log: false,
+        corePath: 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.11.0/dist/ffmpeg-core.js'
+      });
+      if (onProgress) {
+        ffmpegInstance.setProgress(({ ratio }) => {
+          if (ratio >= 0 && ratio <= 1) {
+            onProgress(Math.round(ratio * 100));
+          }
+        });
+      }
+      await ffmpegInstance.load();
+      return ffmpegInstance;
+    }
+
+    async function extractAudioFromFile(file, updateStatus) {
+      const isVideo = file.type.startsWith('video') || /\.(mp4|mkv|mov|avi|webm|flv|wmv)$/i.test(file.name);
+      const isTooLarge = file.size > 4.2 * 1024 * 1024;
+
+      // If it's already an audio file and under 4.2 MB, upload directly
+      if (!isVideo && !isTooLarge) {
+        return file;
+      }
+
+      updateStatus("Extracting audio track to bypass Vercel 4.5MB server limit...");
+
+      try {
+        const ffmpeg = await getFFmpeg((pct) => {
+          updateStatus(`Extracting & compressing audio... ${pct}%`);
+        });
+
+        const { fetchFile } = window.FFmpeg;
+        const ext = file.name.split('.').pop() || 'tmp';
+        const inName = `in_${Date.now()}.${ext}`;
+        const outName = `out_${Date.now()}.mp3`;
+
+        updateStatus("Loading media into memory...");
+        ffmpeg.FS('writeFile', inName, await fetchFile(file));
+
+        updateStatus("Stripping video frames & encoding to 16kHz mono MP3...");
+        await ffmpeg.run(
+          '-i', inName,
+          '-vn',
+          '-ac', '1',
+          '-ar', '16000',
+          '-b:a', '48k',
+          outName
+        );
+
+        const outData = ffmpeg.FS('readFile', outName);
+        try { ffmpeg.FS('unlink', inName); } catch (_) {}
+        try { ffmpeg.FS('unlink', outName); } catch (_) {}
+
+        if (!outData || outData.length === 0) {
+          throw new Error("Audio extraction resulted in empty data.");
+        }
+
+        const blob = new Blob([outData.buffer], { type: 'audio/mpeg' });
+        const stem = file.name.replace(/\.[^/.]+$/, "");
+        const extracted = new File([blob], `${stem}_extracted.mp3`, { type: 'audio/mpeg' });
+        console.log(`Extracted audio from ${file.name} (${formatBytes(file.size)}) to ${formatBytes(extracted.size)}`);
+        return extracted;
+      } catch (err) {
+        console.warn("FFmpeg WASM extraction notice:", err);
+        if (!isVideo && file.size <= 4.2 * 1024 * 1024) {
+          return file;
+        }
+        throw new Error(`Audio extraction error: ${err.message || err}. Please try an audio file under 4.5 MB.`);
+      }
+    }
+
+    async function splitAudioIntoChunks(file, maxChunkSizeBytes, updateStatus) {
+      if (file.size <= maxChunkSizeBytes) {
+        return [file];
+      }
+
+      updateStatus("Splitting long audio into 5-minute parts to prevent Vercel timeouts...");
+      const ffmpeg = await getFFmpeg();
+      const inName = `chunk_in_${Date.now()}.mp3`;
+      ffmpeg.FS('writeFile', inName, await window.FFmpeg.fetchFile(file));
+
+      await ffmpeg.run(
+        '-i', inName,
+        '-f', 'segment',
+        '-segment_time', '300',
+        '-c', 'copy',
+        'part_%03d.mp3'
+      );
+
+      const chunks = [];
+      let i = 0;
+      while (true) {
+        const partName = `part_${String(i).padStart(3, '0')}.mp3`;
+        try {
+          const data = ffmpeg.FS('readFile', partName);
+          const blob = new Blob([data.buffer], { type: 'audio/mpeg' });
+          chunks.push(new File([blob], `${file.name.replace(/\.[^/.]+$/, "")}_part${i + 1}.mp3`, { type: 'audio/mpeg' }));
+          ffmpeg.FS('unlink', partName);
+          i++;
+        } catch (_) {
+          break;
+        }
+      }
+      try { ffmpeg.FS('unlink', inName); } catch (_) {}
+
+      return chunks.length > 0 ? chunks : [file];
+    }
+
     // Extraction request
     btnExtract.addEventListener('click', async () => {
       if (!currentFile) return;
@@ -713,29 +857,87 @@
       btnExtract.disabled = true;
       progressSection.style.display = 'flex';
       resultSection.style.display = 'none';
-      statusMessage.textContent = "Uploading & extracting audio with FFmpeg...";
-
-      const formData = new FormData();
-      formData.append('file', currentFile);
-      formData.append('language_mode', languageSelect.value);
-      formData.append('polish_style', polishSelect.value || '');
 
       try {
-        statusMessage.textContent = "Processing speech with OpenAI Whisper (Bangla/Banglish/English)...";
-
-        const response = await fetch('/api/transcribe', {
-          method: 'POST',
-          body: formData
+        // Step 1: Client-side audio extraction if video or > 4.2MB
+        let processedFile = await extractAudioFromFile(currentFile, (msg) => {
+          statusMessage.textContent = msg;
         });
 
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.detail || 'Extraction failed');
+        // Step 2: Check if chunking needed (if audio is still > 4.2MB)
+        const chunks = await splitAudioIntoChunks(processedFile, 4.2 * 1024 * 1024, (msg) => {
+          statusMessage.textContent = msg;
+        });
+
+        let combinedResult = null;
+        let timeOffset = 0;
+
+        for (let idx = 0; idx < chunks.length; idx++) {
+          const chunk = chunks[idx];
+          if (chunks.length > 1) {
+            statusMessage.textContent = `Transcribing part ${idx + 1} of ${chunks.length} with OpenAI Whisper...`;
+          } else {
+            statusMessage.textContent = "Processing speech with OpenAI Whisper (Bangla/Banglish/English)...";
+          }
+
+          const formData = new FormData();
+          formData.append('file', chunk);
+          formData.append('language_mode', languageSelect.value);
+          formData.append('polish_style', polishSelect.value || '');
+
+          const response = await fetch('/api/transcribe', {
+            method: 'POST',
+            body: formData
+          });
+
+          if (!response.ok) {
+            let errorMsg = `Server error (${response.status})`;
+            try {
+              const errData = await response.json();
+              if (errData && errData.detail) {
+                errorMsg = typeof errData.detail === 'string' ? errData.detail : JSON.stringify(errData.detail);
+              }
+            } catch (_) {
+              const rawText = await response.text().catch(() => '');
+              if (response.status === 413 || rawText.includes('PAYLOAD_TOO_LARGE')) {
+                errorMsg = 'File exceeds Vercel 4.5 MB payload limit. Please select a smaller clip.';
+              } else if (response.status === 504) {
+                errorMsg = 'Server timeout. Please try a shorter media clip.';
+              } else if (rawText) {
+                errorMsg = rawText.slice(0, 150);
+              }
+            }
+            throw new Error(errorMsg);
+          }
+
+          const data = await response.json();
+
+          if (!combinedResult) {
+            combinedResult = {
+              ...data,
+              filename: currentFile.name,
+              segments: (data.segments || []).map(s => ({ ...s, start: s.start + timeOffset, end: s.end + timeOffset }))
+            };
+          } else {
+            combinedResult.text += (combinedResult.text ? ' ' : '') + (data.text || '');
+            combinedResult.duration_seconds += data.duration_seconds || 0;
+            combinedResult.word_count += data.word_count || 0;
+            if (data.segments) {
+              const offsetSegments = data.segments.map(s => ({
+                ...s,
+                id: (combinedResult.segments.length || 0) + s.id,
+                start: s.start + timeOffset,
+                end: s.end + timeOffset
+              }));
+              combinedResult.segments.push(...offsetSegments);
+            }
+          }
+
+          timeOffset += (data.duration_seconds || 0);
         }
 
-        const data = await response.json();
-        currentResult = data;
-        displayResults(data);
+        currentResult = combinedResult;
+        displayResults(combinedResult);
       } catch (err) {
         alert("Error during transcription: " + err.message);
       } finally {
@@ -747,7 +949,7 @@
     function displayResults(data) {
       transcriptOutput.textContent = data.text || "(No speech detected in audio)";
       
-      statLang.textContent = `🌐 ${data.language_detected.toUpperCase()}`;
+      statLang.textContent = `🌐 ${(data.language_detected || data.language_mode || 'Auto').toUpperCase()}`;
       
       const mins = Math.floor(data.duration_seconds / 60);
       const secs = Math.floor(data.duration_seconds % 60);
@@ -758,6 +960,7 @@
       resultSection.style.display = 'flex';
       resultSection.scrollIntoView({ behavior: 'smooth' });
     }
+
 
     // Copy Button
     btnCopy.addEventListener('click', () => {
