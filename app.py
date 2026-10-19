@@ -71,6 +71,14 @@ async def custom_404_handler(request: Request, exc):
 # Initialize pipeline instance
 pipeline = VoiceToTextPipeline()
 
+@fastapi_app.get("/static/lame.min.js")
+@fastapi_app.get("/lame.min.js")
+async def serve_lame_js():
+    lame_path = Path(__file__).parent / "web" / "lame.min.js"
+    if lame_path.exists():
+        return FileResponse(lame_path, media_type="application/javascript")
+    return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
 @fastapi_app.get("/", response_class=HTMLResponse)
 @fastapi_app.get("/api", response_class=HTMLResponse)
 @fastapi_app.get("/api/", response_class=HTMLResponse)
