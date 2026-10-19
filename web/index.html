@@ -789,20 +789,36 @@
 
         const ext = file.name.split('.').pop() || 'tmp';
         const inName = `input_${Date.now()}.${ext}`;
-        const outName = `output_${Date.now()}.mp3`;
+        const outNameM4a = `output_${Date.now()}.m4a`;
 
         updateStatus("Reading media into memory...");
         await ffmpeg.writeFile(inName, await fetchFile(file));
 
-        updateStatus("Stripping video frames & encoding to 16kHz mono MP3...");
-        await ffmpeg.exec([
-          '-i', inName,
-          '-vn',
-          '-ac', '1',
-          '-ar', '16000',
-          '-b:a', '48k',
-          outName
-        ]);
+        updateStatus("Extracting audio from video...");
+        let outName = outNameM4a;
+        let mimeType = 'audio/mp4';
+        let success = false;
+
+        // Try fast stream copy (takes 0.05s for AAC audio like OBS recordings)
+        try {
+          await ffmpeg.exec(['-i', inName, '-vn', '-c:a', 'copy', outNameM4a]);
+          success = true;
+        } catch (_) {}
+
+        // Fallback to native AAC compression
+        if (!success) {
+          try {
+            await ffmpeg.exec(['-i', inName, '-vn', '-c:a', 'aac', '-ac', '1', '-ar', '16000', '-b:a', '48k', outNameM4a]);
+            success = true;
+          } catch (_) {}
+        }
+
+        // Ultimate fallback to standard 16kHz mono WAV
+        if (!success) {
+          outName = `output_${Date.now()}.wav`;
+          mimeType = 'audio/wav';
+          await ffmpeg.exec(['-i', inName, '-vn', '-c:a', 'pcm_s16le', '-ar', '16000', '-ac', '1', outName]);
+        }
 
         const outData = await ffmpeg.readFile(outName);
         try { await ffmpeg.deleteFile(inName); } catch (_) {}
@@ -812,9 +828,10 @@
           throw new Error("Audio extraction resulted in empty data.");
         }
 
-        const blob = new Blob([outData.buffer], { type: 'audio/mpeg' });
+        const blob = new Blob([outData.buffer], { type: mimeType });
         const stem = file.name.replace(/\.[^/.]+$/, "");
-        const extracted = new File([blob], `${stem}_extracted.mp3`, { type: 'audio/mpeg' });
+        const extOut = outName.split('.').pop();
+        const extracted = new File([blob], `${stem}_extracted.${extOut}`, { type: mimeType });
         console.log(`Extracted audio from ${file.name} (${formatBytes(file.size)}) to ${formatBytes(extracted.size)}`);
         return extracted;
       } catch (err) {

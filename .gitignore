@@ -10,6 +10,14 @@ celerybeat-schedule
 *.log
 actyv_ai.egg-info/
 uploads/
+temp/
+output/
+*.mkv
+*.mp4
+*.mp3
+*.wav
+*.m4a
+
 Annotated/
 migrations/
 docker-compose.override.yml
