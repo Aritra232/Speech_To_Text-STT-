@@ -7,7 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/umd/ffmpeg.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.2/dist/umd/index.js"></script>
+
   
   <style>
     :root {
@@ -712,48 +714,61 @@
       setTimeout(() => toast.classList.remove('show'), 2500);
     }
 
-    // Client-side FFmpeg WASM audio extractor to bypass Vercel 4.5MB payload limit
+    // Client-side FFmpeg WASM 0.12 (Strictly Single-Threaded: DOES NOT require SharedArrayBuffer)
     let ffmpegInstance = null;
 
     async function ensureFFmpegLoaded() {
-      if (window.FFmpeg && window.FFmpeg.createFFmpeg) {
+      if (window.FFmpegWASM && window.FFmpegWASM.FFmpeg && window.FFmpegUtil) {
         return;
       }
       return new Promise((resolve, reject) => {
-        const script = document.createElement('script');
-        script.src = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js';
-        script.onload = () => resolve();
-        script.onerror = () => {
-          const fallback = document.createElement('script');
-          fallback.src = 'https://unpkg.com/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js';
-          fallback.onload = () => resolve();
-          fallback.onerror = () => reject(new Error('Failed to load audio processing engine from CDN.'));
-          document.head.appendChild(fallback);
-        };
-        document.head.appendChild(script);
+        let loaded = 0;
+        function check() {
+          loaded++;
+          if (loaded === 2) resolve();
+        }
+        const s1 = document.createElement('script');
+        s1.src = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/umd/ffmpeg.min.js';
+        s1.onload = check;
+        s1.onerror = () => reject(new Error('Failed to load FFmpeg library from CDN.'));
+        document.head.appendChild(s1);
+
+        const s2 = document.createElement('script');
+        s2.src = 'https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.2/dist/umd/index.js';
+        s2.onload = check;
+        s2.onerror = () => reject(new Error('Failed to load FFmpeg utility from CDN.'));
+        document.head.appendChild(s2);
       });
     }
 
     async function getFFmpeg(onProgress) {
-      if (ffmpegInstance && ffmpegInstance.isLoaded()) {
+      if (ffmpegInstance && ffmpegInstance.loaded) {
         return ffmpegInstance;
       }
       await ensureFFmpegLoaded();
-      if (!window.FFmpeg || !window.FFmpeg.createFFmpeg) {
-        throw new Error('Audio processor could not be initialized.');
+      if (!window.FFmpegWASM || !window.FFmpegWASM.FFmpeg || !window.FFmpegUtil) {
+        throw new Error('Audio processor modules not found.');
       }
-      ffmpegInstance = window.FFmpeg.createFFmpeg({
-        log: false,
-        corePath: 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.11.0/dist/ffmpeg-core.js'
-      });
+      const { FFmpeg } = window.FFmpegWASM;
+      const { toBlobURL } = window.FFmpegUtil;
+
+      const ffmpeg = new FFmpeg();
       if (onProgress) {
-        ffmpegInstance.setProgress(({ ratio }) => {
-          if (ratio >= 0 && ratio <= 1) {
-            onProgress(Math.round(ratio * 100));
+        ffmpeg.on('progress', ({ progress }) => {
+          if (progress >= 0 && progress <= 1) {
+            onProgress(Math.round(progress * 100));
           }
         });
       }
-      await ffmpegInstance.load();
+
+      // Single-threaded core URL from jsDelivr CDN
+      const baseURL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd';
+      await ffmpeg.load({
+        coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript'),
+        wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm'),
+      });
+
+      ffmpegInstance = ffmpeg;
       return ffmpegInstance;
     }
 
@@ -766,34 +781,34 @@
         return file;
       }
 
-      updateStatus("Extracting audio track to bypass Vercel 4.5MB server limit...");
+      updateStatus("Initializing audio extractor (bypasses Vercel 4.5MB video limit)...");
 
       try {
         const ffmpeg = await getFFmpeg((pct) => {
           updateStatus(`Extracting & compressing audio... ${pct}%`);
         });
 
-        const { fetchFile } = window.FFmpeg;
+        const { fetchFile } = window.FFmpegUtil;
         const ext = file.name.split('.').pop() || 'tmp';
-        const inName = `in_${Date.now()}.${ext}`;
-        const outName = `out_${Date.now()}.mp3`;
+        const inName = `input_${Date.now()}.${ext}`;
+        const outName = `output_${Date.now()}.mp3`;
 
-        updateStatus("Loading media into memory...");
-        ffmpeg.FS('writeFile', inName, await fetchFile(file));
+        updateStatus("Reading media into memory...");
+        await ffmpeg.writeFile(inName, await fetchFile(file));
 
         updateStatus("Stripping video frames & encoding to 16kHz mono MP3...");
-        await ffmpeg.run(
+        await ffmpeg.exec([
           '-i', inName,
           '-vn',
           '-ac', '1',
           '-ar', '16000',
           '-b:a', '48k',
           outName
-        );
+        ]);
 
-        const outData = ffmpeg.FS('readFile', outName);
-        try { ffmpeg.FS('unlink', inName); } catch (_) {}
-        try { ffmpeg.FS('unlink', outName); } catch (_) {}
+        const outData = await ffmpeg.readFile(outName);
+        try { await ffmpeg.deleteFile(inName); } catch (_) {}
+        try { await ffmpeg.deleteFile(outName); } catch (_) {}
 
         if (!outData || outData.length === 0) {
           throw new Error("Audio extraction resulted in empty data.");
@@ -821,34 +836,35 @@
       updateStatus("Splitting long audio into 5-minute parts to prevent Vercel timeouts...");
       const ffmpeg = await getFFmpeg();
       const inName = `chunk_in_${Date.now()}.mp3`;
-      ffmpeg.FS('writeFile', inName, await window.FFmpeg.fetchFile(file));
+      await ffmpeg.writeFile(inName, await window.FFmpegUtil.fetchFile(file));
 
-      await ffmpeg.run(
+      await ffmpeg.exec([
         '-i', inName,
         '-f', 'segment',
         '-segment_time', '300',
         '-c', 'copy',
         'part_%03d.mp3'
-      );
+      ]);
 
       const chunks = [];
       let i = 0;
       while (true) {
         const partName = `part_${String(i).padStart(3, '0')}.mp3`;
         try {
-          const data = ffmpeg.FS('readFile', partName);
+          const data = await ffmpeg.readFile(partName);
           const blob = new Blob([data.buffer], { type: 'audio/mpeg' });
           chunks.push(new File([blob], `${file.name.replace(/\.[^/.]+$/, "")}_part${i + 1}.mp3`, { type: 'audio/mpeg' }));
-          ffmpeg.FS('unlink', partName);
+          await ffmpeg.deleteFile(partName);
           i++;
         } catch (_) {
           break;
         }
       }
-      try { ffmpeg.FS('unlink', inName); } catch (_) {}
+      try { await ffmpeg.deleteFile(inName); } catch (_) {}
 
       return chunks.length > 0 ? chunks : [file];
     }
+
 
     // Extraction request
     btnExtract.addEventListener('click', async () => {
