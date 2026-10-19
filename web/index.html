@@ -7,9 +7,6 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/umd/ffmpeg.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.2/dist/umd/index.js"></script>
-
   
   <style>
     :root {
@@ -714,43 +711,45 @@
       setTimeout(() => toast.classList.remove('show'), 2500);
     }
 
-    // Client-side FFmpeg WASM 0.12 (Strictly Single-Threaded: DOES NOT require SharedArrayBuffer)
+    // Client-side FFmpeg WASM (Strictly Single-Threaded: NEVER requires SharedArrayBuffer)
     let ffmpegInstance = null;
+    let ffmpegModules = null;
 
-    async function ensureFFmpegLoaded() {
-      if (window.FFmpegWASM && window.FFmpegWASM.FFmpeg && window.FFmpegUtil) {
-        return;
+    async function loadFFmpegModules() {
+      if (ffmpegModules) return ffmpegModules;
+
+      // Try modern ES module import from esm.sh
+      try {
+        const [ff, ut] = await Promise.all([
+          import('https://esm.sh/@ffmpeg/ffmpeg@0.12.15'),
+          import('https://esm.sh/@ffmpeg/util@0.12.2')
+        ]);
+        ffmpegModules = { FFmpeg: ff.FFmpeg, fetchFile: ut.fetchFile, toBlobURL: ut.toBlobURL };
+        return ffmpegModules;
+      } catch (err1) {
+        console.warn('esm.sh import failed, falling back to unpkg...', err1);
       }
-      return new Promise((resolve, reject) => {
-        let loaded = 0;
-        function check() {
-          loaded++;
-          if (loaded === 2) resolve();
-        }
-        const s1 = document.createElement('script');
-        s1.src = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/umd/ffmpeg.min.js';
-        s1.onload = check;
-        s1.onerror = () => reject(new Error('Failed to load FFmpeg library from CDN.'));
-        document.head.appendChild(s1);
 
-        const s2 = document.createElement('script');
-        s2.src = 'https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.2/dist/umd/index.js';
-        s2.onload = check;
-        s2.onerror = () => reject(new Error('Failed to load FFmpeg utility from CDN.'));
-        document.head.appendChild(s2);
-      });
+      // Fallback: unpkg ESM
+      try {
+        const [ff, ut] = await Promise.all([
+          import('https://unpkg.com/@ffmpeg/ffmpeg@0.12.15/dist/esm/index.js'),
+          import('https://unpkg.com/@ffmpeg/util@0.12.2/dist/esm/index.js')
+        ]);
+        ffmpegModules = { FFmpeg: ff.FFmpeg, fetchFile: ut.fetchFile, toBlobURL: ut.toBlobURL };
+        return ffmpegModules;
+      } catch (err2) {
+        console.error('All CDN module loaders failed:', err2);
+        throw new Error('Failed to load audio processing engine from CDN. Please check your internet connection.');
+      }
     }
 
     async function getFFmpeg(onProgress) {
       if (ffmpegInstance && ffmpegInstance.loaded) {
-        return ffmpegInstance;
+        return { ffmpeg: ffmpegInstance, ...ffmpegModules };
       }
-      await ensureFFmpegLoaded();
-      if (!window.FFmpegWASM || !window.FFmpegWASM.FFmpeg || !window.FFmpegUtil) {
-        throw new Error('Audio processor modules not found.');
-      }
-      const { FFmpeg } = window.FFmpegWASM;
-      const { toBlobURL } = window.FFmpegUtil;
+
+      const { FFmpeg, fetchFile, toBlobURL } = await loadFFmpegModules();
 
       const ffmpeg = new FFmpeg();
       if (onProgress) {
@@ -761,15 +760,15 @@
         });
       }
 
-      // Single-threaded core URL from jsDelivr CDN
-      const baseURL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd';
+      // Single-threaded core files (NO SharedArrayBuffer needed!)
+      const baseURL = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd';
       await ffmpeg.load({
         coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript'),
         wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm'),
       });
 
       ffmpegInstance = ffmpeg;
-      return ffmpegInstance;
+      return { ffmpeg: ffmpegInstance, fetchFile, toBlobURL };
     }
 
     async function extractAudioFromFile(file, updateStatus) {
@@ -784,11 +783,10 @@
       updateStatus("Initializing audio extractor (bypasses Vercel 4.5MB video limit)...");
 
       try {
-        const ffmpeg = await getFFmpeg((pct) => {
+        const { ffmpeg, fetchFile } = await getFFmpeg((pct) => {
           updateStatus(`Extracting & compressing audio... ${pct}%`);
         });
 
-        const { fetchFile } = window.FFmpegUtil;
         const ext = file.name.split('.').pop() || 'tmp';
         const inName = `input_${Date.now()}.${ext}`;
         const outName = `output_${Date.now()}.mp3`;
@@ -834,9 +832,9 @@
       }
 
       updateStatus("Splitting long audio into 5-minute parts to prevent Vercel timeouts...");
-      const ffmpeg = await getFFmpeg();
+      const { ffmpeg, fetchFile } = await getFFmpeg();
       const inName = `chunk_in_${Date.now()}.mp3`;
-      await ffmpeg.writeFile(inName, await window.FFmpegUtil.fetchFile(file));
+      await ffmpeg.writeFile(inName, await fetchFile(file));
 
       await ffmpeg.exec([
         '-i', inName,

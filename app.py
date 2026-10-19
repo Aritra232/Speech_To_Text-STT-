@@ -57,9 +57,8 @@ async def vercel_url_normalize_middleware(request: Request, call_next):
                 break
 
     response = await call_next(request)
-    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-    response.headers["Cross-Origin-Embedder-Policy"] = "credentialless"
     return response
+
 
 
 # Custom 404 handler: serve the main web UI for browser visits
