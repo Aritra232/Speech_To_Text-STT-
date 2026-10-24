@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from openai import OpenAI
@@ -10,7 +11,7 @@ logger = logging.getLogger("voice_to_text.text_processor")
 class TextProcessor:
     """
     Handles text cleanup, punctuation, Banglish/Bangla formatting using GPT-4o-mini,
-    and exporting to TXT, SRT (subtitles), and JSON.
+    chunk-safe processing for long audio/video transcripts, and exporting to TXT, SRT, JSON.
     """
 
     def __init__(self, api_key: Optional[str] = None):
@@ -24,21 +25,9 @@ class TextProcessor:
 
     @staticmethod
     def clean_repetitions(text: str) -> str:
-        """
-        Removes consecutive repeating sentences, clauses, or words caused by Whisper hallucination loops.
-        """
+        """Removes consecutive repeating sentences or words caused by Whisper hallucination loops."""
         if not text:
             return text
-        import re
-
-        # Remove known leaked prompt phrases if any
-        leaked = [
-            r"Keep English words in standard English\.?",
-            r"Do NOT use Bengali script\.?",
-            r"Transcribe all speech exclusively using the Latin / English alphabet\.?"
-        ]
-        for l in leaked:
-            text = re.sub(l, "", text, flags=re.IGNORECASE)
 
         # Remove consecutive duplicate sentences (e.g. "Sentence. Sentence.")
         sentences = re.split(r'(?<=[.!?\n])\s+', text)
@@ -56,46 +45,116 @@ class TextProcessor:
         text = re.sub(r'\b(\w+)(?:\s+\1){2,}\b', r'\1', text, flags=re.IGNORECASE)
         return text.strip()
 
+    def _split_into_text_chunks(self, text: str, max_words: int = 500) -> List[str]:
+        """
+        Splits long transcripts into manageable paragraph/sentence chunks so that
+        GPT-4o-mini never hits token limits or truncates output on long videos/audios.
+        """
+        words = text.split()
+        if len(words) <= max_words:
+            return [text]
+
+        chunks = []
+        current_chunk_words = []
+        for word in words:
+            current_chunk_words.append(word)
+            # Break chunk at sentence-ending punctuation or when max_words is reached
+            if len(current_chunk_words) >= max_words and re.search(r'[.!?।]$', word):
+                chunks.append(' '.join(current_chunk_words))
+                current_chunk_words = []
+
+        if current_chunk_words:
+            chunks.append(' '.join(current_chunk_words))
+
+        return chunks
+
     def convert_to_banglish(self, text: str, model: str = "gpt-4o-mini") -> str:
         """
-        Converts any Bengali speech into natural phonetic Banglish (English/Latin letters),
+        Converts any Bengali speech/script into natural phonetic Banglish (English/Latin letters),
         while keeping English words in standard English.
+        Chunk-safe: Works for any duration, even multi-hour videos.
         """
         if not self.client or not text.strip():
             return text
 
-        # First clean any repeating loops
         cleaned_input = self.clean_repetitions(text)
+        text_chunks = self._split_into_text_chunks(cleaned_input, max_words=500)
+        results = []
 
         system_prompt = (
-            "You are a direct, phonetic speech-to-text transliterator for Bengali, English, and Banglish speech. "
-            "Convert the provided speech transcript directly into clean Latin/Banglish (Bangla in English alphabet) and English. "
-            "RULES:\n"
-            "- Keep ALL English words in standard English (e.g., dataset, model, train, presentation, meeting, January, February, apply, sir, topic, okay, ready, confirm, decision, project).\n"
-            "- Transliterate Bengali words phonetically into natural Banglish (e.g., Tomar eta, kaj korteso, poroborti meeting e, ogular shob gulane lekho, jeta jar bhalo hoy, bujhe jabe).\n"
-            "- NEVER output Bengali script.\n"
-            "- Never apologize, decline, refuse, or say you cannot transcribe. Always output the transliterated text directly.\n"
-            "- Add natural sentence punctuation (. , ?) and capitalization.\n"
-            "- Return ONLY the final transcript text."
+            "You are an expert bilingual speech-to-text transliterator for Bengali, English, and Banglish speech.\n"
+            "Convert the provided speech transcript directly into clean Latin/Banglish (Bangla in English alphabet) and English.\n"
+            "CRITICAL RULES:\n"
+            "1. Transliterate Bengali words phonetically into natural, standard Banglish (e.g., 'Kemon acho?', 'Ami bhalo achi', 'Ki obostha?', 'Ajke meeting ache', 'Kaj korteso').\n"
+            "2. Keep ALL English words in standard English (e.g., dataset, model, train, presentation, meeting, project, January, February, deadline, sir, topic, okay, confirm).\n"
+            "3. NEVER output Bengali script (বাংলা হরফ).\n"
+            "4. Add natural sentence punctuation (. , ?) and proper capitalization.\n"
+            "5. Never decline, refuse, or say you cannot transcribe. Return ONLY the final transcript text."
         )
 
-        try:
-            response = self.client.chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": f"Text to transliterate:\n{cleaned_input}"}
-                ],
-                temperature=0.1
-            )
-            converted = response.choices[0].message.content.strip()
-            # If the model erroneously produced a refusal, fallback to cleaned input
-            if "I'm sorry" in converted or "does not contain coherent speech" in converted:
-                return cleaned_input
-            return self.clean_repetitions(converted)
-        except Exception as e:
-            logger.warning(f"Could not convert to Banglish: {e}")
-            return cleaned_input
+        for chunk in text_chunks:
+            try:
+                response = self.client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": f"Text to transliterate:\n{chunk}"}
+                    ],
+                    temperature=0.1
+                )
+                converted = response.choices[0].message.content.strip()
+                if "I'm sorry" in converted or "does not contain coherent speech" in converted:
+                    results.append(chunk)
+                else:
+                    results.append(converted)
+            except Exception as e:
+                logger.warning(f"Error during chunk Banglish transliteration: {e}")
+                results.append(chunk)
+
+        final_result = ' '.join(results)
+        return self.clean_repetitions(final_result)
+
+    def polish_bangla(self, text: str, model: str = "gpt-4o-mini") -> str:
+        """
+        Polishes pure Bengali script transcript with proper Bengali punctuation (দাঁড়ি, কমা),
+        fixing minor phonetic typos while preserving spoken English words.
+        Chunk-safe for long files.
+        """
+        if not self.client or not text.strip():
+            return text
+
+        cleaned_input = self.clean_repetitions(text)
+        text_chunks = self._split_into_text_chunks(cleaned_input, max_words=500)
+        results = []
+
+        system_prompt = (
+            "You are an expert Bengali editor.\n"
+            "Clean and format the Bengali speech transcript.\n"
+            "RULES:\n"
+            "1. Output in beautiful, grammatically correct Bengali script (বাংলা লিপি).\n"
+            "2. Add accurate punctuation (দাঁড়ি ।, কমা ,, প্রশ্নবোধক চিহ্ন ?).\n"
+            "3. If English technical or loan words exist (like 'meeting', 'project', 'computer', 'deadline'), keep them in English or natural Bengali phonetic script.\n"
+            "4. Return ONLY the polished Bengali text."
+        )
+
+        for chunk in text_chunks:
+            try:
+                response = self.client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": f"Bengali text to polish:\n{chunk}"}
+                    ],
+                    temperature=0.1
+                )
+                polished = response.choices[0].message.content.strip()
+                results.append(polished)
+            except Exception as e:
+                logger.warning(f"Error during chunk Bengali polish: {e}")
+                results.append(chunk)
+
+        final_result = ' '.join(results)
+        return self.clean_repetitions(final_result)
 
     def polish_text(
         self,
@@ -104,46 +163,42 @@ class TextProcessor:
         model: str = "gpt-4o-mini"
     ) -> str:
         """
-        Enhances transcript text using GPT.
-        style options:
-        - 'banglish_clean': Formats natural Banglish text with clear Latin spelling and punctuation.
-        - 'enhance_punctuation': Adds accurate punctuation and spacing while keeping Latin letters.
+        Enhances transcript text using GPT based on requested style.
         """
         if not self.client or not raw_text.strip():
             return raw_text
 
-        # If Bengali characters exist, convert them to Banglish first
-        if self.has_bengali_script(raw_text):
+        if style == "banglish_clean":
             return self.convert_to_banglish(raw_text, model=model)
+        elif style == "bangla_clean":
+            return self.polish_bangla(raw_text, model=model)
 
-        prompts = {
-            "banglish_clean": (
-                "Format this transcript into clean, readable Banglish and English using ONLY the Latin/English alphabet. "
-                "Ensure natural spelling (e.g. 'Kemon acho', 'Ami bhalo achi'), proper punctuation, and capitalize sentences. "
-                "Never use Bengali script."
-            ),
-            "enhance_punctuation": (
-                "You are an expert bilingual editor. Add proper punctuation, capitalization, and sentence spacing. "
-                "Keep words in Latin/English characters (Banglish/English). Never output Bengali script."
-            )
-        }
+        # Generic enhance_punctuation
+        text_chunks = self._split_into_text_chunks(raw_text, max_words=500)
+        results = []
 
-        system_prompt = prompts.get(style, prompts["banglish_clean"])
+        system_prompt = (
+            "You are an expert bilingual speech editor. Add proper punctuation, capitalization, "
+            "and spacing to the transcript. Preserve all original words and scripts exactly as spoken. "
+            "Return ONLY the formatted text."
+        )
 
-        try:
-            response = self.client.chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": f"Format this transcript in Latin/Banglish:\n\n{raw_text}"}
-                ],
-                temperature=0.2
-            )
-            polished = response.choices[0].message.content.strip()
-            return polished
-        except Exception as e:
-            logger.warning(f"Could not polish text with GPT: {e}. Returning raw text.")
-            return raw_text
+        for chunk in text_chunks:
+            try:
+                response = self.client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": f"Text to punctuate:\n{chunk}"}
+                    ],
+                    temperature=0.1
+                )
+                results.append(response.choices[0].message.content.strip())
+            except Exception as e:
+                logger.warning(f"Error during punctuation: {e}")
+                results.append(chunk)
+
+        return ' '.join(results)
 
     @staticmethod
     def format_timestamp_srt(seconds: float) -> str:
@@ -156,9 +211,7 @@ class TextProcessor:
         return f"{h:02d}:{m:02d}:{s:02d},{millis:03d}"
 
     def export_srt(self, segments: List[Dict[str, Any]], output_path: Path) -> Path:
-        """
-        Exports segments to SubRip (.srt) subtitle format.
-        """
+        """Exports segments to SubRip (.srt) subtitle format."""
         output_path = Path(output_path).resolve()
         lines = []
         for i, seg in enumerate(segments, 1):

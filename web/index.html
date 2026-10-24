@@ -550,23 +550,24 @@
       <div class="controls-grid">
         <div class="control-group">
           <label class="control-label" for="languageSelect">
-            🌐 Transcription Language Style
+            🌐 Output Language Style
           </label>
           <select id="languageSelect" class="select-custom">
-            <option value="banglish" selected>🔤 Banglish & English (Bangla in English letters: 'Kemon acho')</option>
-            <option value="auto">🌐 Auto Detect (English / Latin letters only)</option>
+            <option value="banglish" selected>🔤 Banglish (বাংলা কথা ইংরেজি অক্ষরে / e.g. 'Kemon acho')</option>
+            <option value="bangla">🇧🇩 বাংলা লিপি (Pure Bengali Script / e.g. 'কেমন আছো')</option>
+            <option value="auto">🌐 Auto Detect (স্বয়ংক্রিয় - যেভাবে বলা হয়েছে)</option>
             <option value="english">🇬🇧 English Only</option>
           </select>
         </div>
 
         <div class="control-group">
           <label class="control-label" for="polishSelect">
-            ✨ Text Formatting & Punctuation
+            ✨ AI Text Formatting & Punctuation
           </label>
           <select id="polishSelect" class="select-custom">
-            <option value="banglish_clean" selected>Clean Banglish Formatting (Recommended)</option>
-            <option value="enhance_punctuation">Punctuate & Capitalize</option>
-            <option value="">Raw Output (No formatting)</option>
+            <option value="banglish_clean" selected>AI Smart Polish & Punctuation (Recommended)</option>
+            <option value="enhance_punctuation">Punctuate & Capitalize Only</option>
+            <option value="">Raw Output (No AI editing)</option>
           </select>
         </div>
       </div>

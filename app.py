@@ -205,14 +205,14 @@ def main():
         "-m", "--mode",
         type=str,
         default="banglish",
-        choices=["banglish", "auto", "english"],
-        help="Language mode: banglish, auto, english (Default: banglish - English letters e.g. 'Kemon acho')."
+        choices=["banglish", "bangla", "auto", "english"],
+        help="Language mode: banglish, bangla, auto, english (Default: banglish)."
     )
     parser.add_argument(
         "-p", "--polish",
         type=str,
         default="banglish_clean",
-        choices=["banglish_clean", "enhance_punctuation", "none"],
+        choices=["banglish_clean", "bangla_clean", "enhance_punctuation", "none"],
         help="Formatting style (Default: banglish_clean)."
     )
     parser.add_argument(

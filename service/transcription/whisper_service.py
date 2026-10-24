@@ -10,19 +10,15 @@ logger = logging.getLogger("voice_to_text.whisper_service")
 class WhisperTranscriber:
     """
     Handles speech-to-text transcription using OpenAI Whisper API.
-    Specially tuned for Bengali (বাংলা), English, and Banglish (code-mixed / transliterated).
+    Optimized for Bengali (বাংলা লিপি), Banglish (English letters), and English.
     """
 
-    # Clean prompts: Keep None by default for Whisper transcription.
-    # CRITICAL: Whisper's prompt is an autoregressive token prefix, NOT an instruction.
-    # Passing meta-instructions (like "Keep English words in standard English") causes Whisper
-    # to repeat the prompt in an infinite hallucination loop whenever it encounters pauses.
-    # GPT-4o-mini handles Banglish transliteration reliably in post-processing.
+    # Contextual prompts to prime Whisper's vocabulary and phonetics
     PROMPTS = {
-        "banglish": None,
-        "auto": None,
-        "bangla": None,
-        "english": None
+        "bangla": "বাংলা ভাষায় কথোপকথন। সঠিক যতিচিহ্ন ও শুদ্ধ বাংলা বানানে লিখুন। যেমন: 'আমি ভালো আছি, আপনি কেমন আছেন?'",
+        "banglish": "Bangla and English mixed conversation (Banglish). যেমন: 'Ami bhalo achi', 'Meeting ache', 'Project deadline'.",
+        "auto": "Conversation may contain Bengali and English. বাংলা ও ইংরেজি মিশ্রিত কথোপকথন।",
+        "english": "Standard English conversation with proper punctuation and spelling."
     }
 
     def __init__(self, api_key: Optional[str] = None):
@@ -36,7 +32,7 @@ class WhisperTranscriber:
     def transcribe_single_file(
         self,
         audio_path: Path,
-        language_mode: str = "auto",
+        language_mode: str = "banglish",
         custom_prompt: Optional[str] = None,
         response_format: str = "verbose_json"
     ) -> Dict[str, Any]:
@@ -44,24 +40,25 @@ class WhisperTranscriber:
         Transcribes a single audio file (<25MB) using OpenAI Whisper API.
 
         language_mode options:
+        - 'banglish': Transcribes spoken Bengali/English with Banglish optimization.
+        - 'bangla': Transcribes in pure Bengali script (বাংলা হরফ).
         - 'auto': Whisper detects language automatically.
-        - 'bangla': Focus on Bengali speech.
-        - 'banglish': Optimized for mixed Bengali and English / Banglish.
         - 'english': Forces English ('en') output.
         """
         audio_path = Path(audio_path).resolve()
         if not audio_path.exists():
             raise FileNotFoundError(f"Audio file does not exist: {audio_path}")
 
-        # Determine prompt (keep None by default to avoid hallucination loops)
+        # Choose the right prompt for the selected mode
         prompt = custom_prompt if custom_prompt else self.PROMPTS.get(language_mode)
 
-        # Determine language parameter for Whisper API
-        # OpenAI Whisper API supports 'en' for English. For Bengali and Banglish,
-        # leaving language as None allows Whisper to transcribe mixed speech and Bengali seamlessly.
+        # Set API language parameter:
+        # Note: OpenAI Whisper API only supports specific ISO codes like 'en'.
+        # For Bengali and Banglish, passing language=None allows Whisper's auto-detection
+        # guided by our prompt to achieve the highest accuracy without 400 Bad Request errors.
         api_language = "en" if language_mode == "english" else None
 
-        logger.info(f"Sending {audio_path.name} to Whisper API (Mode: {language_mode}, Language param: {api_language})...")
+        logger.info(f"Sending {audio_path.name} to Whisper API (Mode: {language_mode})...")
 
         with open(audio_path, "rb") as audio_file:
             kwargs = {
@@ -105,11 +102,12 @@ class WhisperTranscriber:
     def transcribe_chunks(
         self,
         chunk_paths: List[Path],
-        language_mode: str = "auto",
+        language_mode: str = "banglish",
         custom_prompt: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Transcribes multiple chunks and merges them in chronological order.
+        Handles long audio and video files of any duration.
         """
         combined_text_list = []
         all_segments = []
@@ -117,8 +115,10 @@ class WhisperTranscriber:
         detected_language = "unknown"
         time_offset = 0.0
 
-        for i, chunk_path in enumerate(chunk_paths, 1):
-            logger.info(f"Processing chunk {i}/{len(chunk_paths)}: {chunk_path.name}")
+        total_chunks = len(chunk_paths)
+        for i, raw_chunk_path in enumerate(chunk_paths, 1):
+            chunk_path = Path(raw_chunk_path).resolve()
+            logger.info(f"Processing chunk {i}/{total_chunks}: {chunk_path.name}")
             chunk_result = self.transcribe_single_file(
                 audio_path=chunk_path,
                 language_mode=language_mode,

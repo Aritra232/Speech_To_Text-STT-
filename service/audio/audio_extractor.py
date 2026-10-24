@@ -1,6 +1,7 @@
 import os
 import subprocess
-import json
+import re
+import uuid
 import logging
 from pathlib import Path
 from typing import List, Optional
@@ -12,7 +13,7 @@ logger = logging.getLogger("voice_to_text.audio_extractor")
 class AudioExtractor:
     """
     Handles extraction, conversion, compression, and splitting of audio from video or audio files.
-    Uses bundled FFmpeg from imageio-ffmpeg for zero-dependency execution.
+    Robust against long videos/audios, special characters in filenames, and size limits.
     """
 
     def __init__(self, temp_dir: Optional[Path] = None):
@@ -40,30 +41,28 @@ class AudioExtractor:
         self,
         input_file: Path,
         output_format: str = "mp3",
-        sample_rate: int = 32000,
+        sample_rate: int = 16000,
         bitrate: str = "64k",
         mono: bool = True
     ) -> Path:
         """
-        Extracts audio from video or media file and converts to clean 32kHz mono MP3.
-        Mono conversion is critical for Whisper to prevent stereo phase cancellation.
+        Extracts audio from video or media file and converts to clean 16kHz mono MP3.
+        16kHz mono 64k MP3 compresses 1 hour of speech into ~28MB, making it extremely fast.
         """
         input_path = Path(input_file).resolve()
         if not input_path.exists():
             raise FileNotFoundError(f"Input file not found: {input_path}")
 
-        # Unique output filename in temp directory
-        output_filename = f"{input_path.stem}_extracted.{output_format}"
+        # Generate a safe, sanitized filename to prevent issues with spaces/brackets in FFmpeg
+        clean_stem = re.sub(r'[^a-zA-Z0-9_-]', '_', input_path.stem)[:40]
+        safe_id = f"{clean_stem}_{uuid.uuid4().hex[:8]}"
+        output_filename = f"{safe_id}_extracted.{output_format}"
         output_path = self.temp_dir / output_filename
 
         # Build FFmpeg command
-        # -vn: disable video recording
-        # -ac 1: convert to mono audio (optimal for speech)
-        # -ar 16000: 16 kHz sample rate
-        # -b:a 64k: 64 kbps MP3
         cmd = [
             self.ffmpeg_exe,
-            "-y",  # overwrite output files
+            "-y",
             "-i", str(input_path),
             "-vn",
         ]
@@ -83,9 +82,10 @@ class AudioExtractor:
 
         try:
             logger.info(f"Extracting and compressing audio from {input_path.name}...")
+            # Use DEVNULL for stdout to prevent pipe buffer hangs on long videos
             result = subprocess.run(
                 cmd,
-                stdout=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True
             )
@@ -111,15 +111,12 @@ class AudioExtractor:
             raise
 
     def get_duration(self, file_path: Path) -> float:
-        """
-        Returns duration in seconds using FFmpeg.
-        """
+        """Returns duration in seconds using FFmpeg."""
         cmd = [
             self.ffmpeg_exe,
             "-i", str(file_path)
         ]
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        # FFmpeg outputs file information to stderr
+        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         for line in result.stderr.splitlines():
             if "Duration:" in line:
                 try:
@@ -134,11 +131,11 @@ class AudioExtractor:
         self,
         audio_path: Path,
         max_size_bytes: int = MAX_FILE_SIZE_BYTES,
-        chunk_duration_seconds: int = 600  # 10 minutes per chunk
+        chunk_duration_seconds: int = 600  # 10 minutes per chunk (~4.8MB each in 64k mono MP3)
     ) -> List[Path]:
         """
-        If the audio file is larger than max_size_bytes (24MB), splits it into smaller chunks
-        so OpenAI Whisper API limits are not exceeded.
+        Splits large audio files into smaller valid MP3 chunks if they exceed 24MB.
+        Ensures each chunk has valid MP3 headers so Whisper can transcribe them accurately.
         """
         audio_path = Path(audio_path).resolve()
         file_size = audio_path.stat().st_size
@@ -148,35 +145,52 @@ class AudioExtractor:
 
         logger.info(f"File size {file_size / (1024*1024):.2f}MB exceeds limit ({max_size_bytes / (1024*1024):.2f}MB). Splitting into chunks...")
 
-        # Splitting using ffmpeg segmenter
-        chunk_pattern = self.temp_dir / f"{audio_path.stem}_chunk_%03d{audio_path.suffix}"
+        clean_stem = re.sub(r'[^a-zA-Z0-9_-]', '_', audio_path.stem)[:30]
+        split_id = f"chunk_{clean_stem}_{uuid.uuid4().hex[:8]}"
+        chunk_pattern = self.temp_dir / f"{split_id}_%04d.mp3"
+
+        # Split with re-encode to guarantee clean MP3 headers for every chunk
         cmd = [
             self.ffmpeg_exe,
             "-y",
             "-i", str(audio_path),
             "-f", "segment",
             "-segment_time", str(chunk_duration_seconds),
-            "-c", "copy",
+            "-acodec", "libmp3lame",
+            "-ac", "1",
+            "-ar", "16000",
+            "-b:a", "64k",
             str(chunk_pattern)
         ]
 
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         if result.returncode != 0:
-            raise RuntimeError(f"Failed to split audio: {result.stderr}")
+            logger.warning(f"Re-encode split failed: {result.stderr}. Trying copy mode...")
+            cmd_copy = [
+                self.ffmpeg_exe,
+                "-y",
+                "-i", str(audio_path),
+                "-f", "segment",
+                "-segment_time", str(chunk_duration_seconds),
+                "-c", "copy",
+                str(chunk_pattern)
+            ]
+            result = subprocess.run(cmd_copy, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            if result.returncode != 0:
+                raise RuntimeError(f"Failed to split audio: {result.stderr}")
 
-        # Find created chunks
-        chunks = sorted(self.temp_dir.glob(f"{audio_path.stem}_chunk_*{audio_path.suffix}"))
+        chunks = sorted(self.temp_dir.glob(f"{split_id}_*.mp3"))
         if not chunks:
             raise RuntimeError("Splitting audio produced no chunk files.")
 
-        logger.info(f"Split audio into {len(chunks)} chunks.")
+        logger.info(f"Successfully split audio into {len(chunks)} chunks.")
         return chunks
 
     def cleanup(self, files: List[Path]) -> None:
         """Removes temporary files safely."""
         for f in files:
             try:
-                if f.exists() and f.is_file():
+                if f and f.exists() and f.is_file():
                     f.unlink()
             except Exception as e:
                 logger.warning(f"Could not remove temp file {f}: {e}")
