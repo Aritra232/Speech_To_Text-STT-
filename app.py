@@ -205,8 +205,8 @@ def main():
         "-m", "--mode",
         type=str,
         default="banglish",
-        choices=["banglish", "bangla", "auto", "english"],
-        help="Language mode: banglish, bangla, auto, english (Default: banglish)."
+        choices=["banglish", "english"],
+        help="Language mode: banglish, english (Default: banglish)."
     )
     parser.add_argument(
         "-p", "--polish",
